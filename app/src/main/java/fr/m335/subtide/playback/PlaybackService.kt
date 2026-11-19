@@ -11,10 +11,12 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService
@@ -25,6 +27,7 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import fr.m335.subtide.MainActivity
+import fr.m335.subtide.R
 import fr.m335.subtide.data.AdminCredentials
 import fr.m335.subtide.data.ApiClient
 import fr.m335.subtide.data.BasicAuthProvider
@@ -66,6 +69,9 @@ private val SKIP_COMMAND = SessionCommand(SKIP_CUSTOM_ACTION, Bundle.EMPTY)
 /** Diagnostic tag for the Android Auto Previous-button investigation — `adb logcat -s SubTidePb`
  * while a controller (Android Auto/DHU, the media notification, ...) connects or reconnects. */
 private const val TAG = "SubTidePb"
+
+/** Delay before re-preparing the stream after a playback error (see onPlayerError). */
+private const val RECONNECT_DELAY_MS = 3_000L
 
 /**
  * Fixed request shortcuts for Android Auto — one-tap alternatives to typing, which is disallowed
@@ -125,7 +131,9 @@ class PlaybackService : MediaLibraryService() {
     @Volatile private var displayedTrack: NowPlayingTrack? = null
     private var lastTrackKey: String? = null
     private var promotionJob: Job? = null
+    private var reconnectJob: Job? = null
 
+    @OptIn(UnstableApi::class) // setMediaNotificationProvider / DefaultMediaNotificationProvider
     override fun onCreate() {
         super.onCreate()
         adminCredentials = AdminCredentials(applicationContext)
@@ -135,8 +143,20 @@ class PlaybackService : MediaLibraryService() {
             // opens the car's media audio channel on the app holding focus. This is why audio
             // worked on the Desktop Head Unit (routed through the PC's own audio, no such gate)
             // but was silent in an actual car.
-            .setAudioAttributes(AudioAttributes.DEFAULT, /* handleAudioFocus= */ true)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                /* handleAudioFocus= */ true,
+            )
             .setHandleAudioBecomingNoisy(true)
+            // Background / screen-off playback: the foreground service (started by Media3 as soon as
+            // the player plays) keeps the process alive, but not the CPU or the Wi-Fi radio. Once the
+            // screen turns off, the device sleeps and the Icecast connection starves within seconds.
+            // WAKE_MODE_NETWORK holds a partial wake lock + Wi-Fi lock, only while playing — released
+            // automatically on pause/stop, so it costs nothing when idle.
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         // Player.play() is just setPlayWhenReady(true) — it does NOT prepare() an idle player.
         // The stream is deliberately left un-prepared until playback is actually requested (see
@@ -148,8 +168,33 @@ class PlaybackService : MediaLibraryService() {
                 if (playWhenReady && player.playbackState == Player.STATE_IDLE) {
                     player.prepare()
                 }
+                if (!playWhenReady) reconnectJob?.cancel()
+            }
+
+            // A network drop (Wi-Fi -> mobile handover, tunnel, server restart...) moves the player
+            // to STATE_IDLE with playWhenReady still true. In the foreground the user would just tap
+            // play again; with the screen off nobody will, so retry on our own while the user still
+            // wants playback.
+            override fun onPlayerError(error: PlaybackException) {
+                Log.w(TAG, "onPlayerError: ${error.errorCodeName}", error)
+                reconnectJob?.cancel()
+                reconnectJob = serviceScope.launch {
+                    delay(RECONNECT_DELAY_MS)
+                    if (player.playWhenReady && player.playbackState == Player.STATE_IDLE) {
+                        player.prepare()
+                    }
+                }
             }
         })
+        // Media-style notification (status bar + shade + lock screen), posted by Media3 whenever the
+        // player has an item and isn't idle — which is also what keeps this service in the foreground
+        // while playing. Only the small icon is customised; title/artist/cover come from the session's
+        // metadata, and the buttons from its available commands + mediaButtonPreferences.
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider.Builder(this).build().apply {
+                setSmallIcon(R.drawable.ic_notification)
+            },
+        )
         val initialExtras = previousSlotReservationExtras()
         val initialPreferences = mediaButtonPreferences()
         Log.d(
@@ -393,16 +438,17 @@ class PlaybackService : MediaLibraryService() {
         // and receives exactly this stripped set (issue #542's "the legacy bridge reads the player, not
         // the connection" holds up in practice).
         //
-        // COMMAND_GET_TIMELINE is ALSO stripped, kept as a harmless permission restriction, but it is
-        // NOT what makes the queue-driven Previous/Next chrome disappear: that permission only gates
-        // what an EXTERNAL controller is ALLOWED to call, not what the legacy platform-session bridge
-        // itself reads — that bridge rebuilds its queue straight from the raw Player.Listener
-        // #onTimelineChanged(Timeline, reason) EVENT the instant updatePlayer() sets the first real
-        // MediaItem (~1s after Android Auto connects), and that event is unaffected by any getter
-        // override on this wrapper. A fix at that layer (rewriting the event via addListener()) was
-        // tried and reverted — it broke the app's own MediaController binding entirely (see git log).
-        // The greyed Previous/Next chrome on Android Auto is accepted as a platform limitation for now;
-        // see androidx/media issue #542, where a maintainer described this as unresolved upstream too.
+        // COMMAND_GET_TIMELINE must NOT be stripped. Media3's MediaNotificationManager only posts the
+        // media notification — and only then promotes this service to the foreground — when its
+        // internal controller sees a non-empty timeline (shouldShowNotification() in Media3 1.11).
+        // Without this command that controller always gets Timeline.EMPTY: no notification, the
+        // service stays a plain background service, and the OS freezes/kills it seconds after the app
+        // leaves the screen, cutting the audio. Stripping it never hid Android Auto's queue-driven
+        // Previous/Next chrome anyway: the legacy platform-session bridge rebuilds its queue from the
+        // raw Player.Listener#onTimelineChanged event, unaffected by getter overrides here. A fix at
+        // that layer (rewriting the event via addListener()) was tried and reverted — it broke the
+        // app's own MediaController binding entirely (see git log). The greyed Previous/Next chrome on
+        // Android Auto is accepted as a platform limitation for now; see androidx/media issue #542.
         // getAvailableCommands() below is called very frequently by Media3's internal polling — logged
         // only when the result actually changes, so `adb logcat -s SubTidePb` stays readable.
         private var lastLoggedCommands: Player.Commands? = null
@@ -419,7 +465,6 @@ class PlaybackService : MediaLibraryService() {
                     Player.COMMAND_SEEK_TO_MEDIA_ITEM,
                     Player.COMMAND_SEEK_BACK,
                     Player.COMMAND_SEEK_FORWARD,
-                    Player.COMMAND_GET_TIMELINE,
                 )
                 .build()
             if (commands != lastLoggedCommands) {
