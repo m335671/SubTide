@@ -2,6 +2,7 @@ package fr.m335.subtide.ui.player
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import fr.m335.subtide.data.CrossfadeHold
 import fr.m335.subtide.data.HeardClock
 import fr.m335.subtide.data.LikeStatusResponse
 import fr.m335.subtide.data.NowPlayingCache
@@ -82,6 +83,7 @@ class PlayerViewModel(private val api: SubwaveApi, private val cache: NowPlaying
     // the current poll's own estimate of when that is — re-armed every poll while a switch is
     // pending so the wait keeps converging on the freshest server stamp instead of drifting.
     private var promotionJob: Job? = null
+    private val crossfadeHold = CrossfadeHold()
 
     private fun initialUiState(): PlayerUiState {
         val cached = cachedSnapshot ?: return PlayerUiState.Loading
@@ -127,11 +129,12 @@ class PlayerViewModel(private val api: SubwaveApi, private val cache: NowPlaying
             // Shift into listener-time: track.timestamp is the live edge, and the audio reaches this
             // listener leadMs later.
             val audibleAtMs = track?.audibleAtMs(leadMs)
+            val switchAtMs = (audibleAtMs ?: 0L) + crossfadeHold.update(track)
             val previous = _uiState.value as? PlayerUiState.Ready
 
             if (trackKey != lastTrackKey) {
                 promotionJob?.cancel()
-                val wait = (audibleAtMs ?: 0L) - HeardClock.nowMs()
+                val wait = switchAtMs - HeardClock.nowMs()
                 // Promote immediately when the audio is already out (wait <= 0), when there's no track
                 // to hold, or on the very first track this session has seen — a cold load has no
                 // earlier track worth keeping on screen.
@@ -149,7 +152,7 @@ class PlayerViewModel(private val api: SubwaveApi, private val cache: NowPlaying
                     promotionJob = viewModelScope.launch {
                         // Re-read the clock while waiting: a pause or a stall pushes the moment back.
                         while (true) {
-                            val left = audibleAtMs!! - HeardClock.nowMs()
+                            val left = switchAtMs - HeardClock.nowMs()
                             if (left <= 0) break
                             delay(left.coerceAtMost(500L))
                         }

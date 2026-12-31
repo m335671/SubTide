@@ -34,6 +34,7 @@ import fr.m335.subtide.MainActivity
 import fr.m335.subtide.R
 import fr.m335.subtide.data.AdminCredentials
 import fr.m335.subtide.data.ApiClient
+import fr.m335.subtide.data.CrossfadeHold
 import fr.m335.subtide.data.HeardClock
 import fr.m335.subtide.data.HistoryTrack
 import fr.m335.subtide.data.ListenerAccess
@@ -138,6 +139,7 @@ class PlaybackService : MediaLibraryService() {
     private var promotionJob: Job? = null
     private var reconnectJob: Job? = null
     private val streamLag = StreamLag()
+    private val crossfadeHold = CrossfadeHold()
 
     @OptIn(UnstableApi::class) // setMediaNotificationProvider / DefaultMediaNotificationProvider
     override fun onCreate() {
@@ -366,10 +368,11 @@ class PlaybackService : MediaLibraryService() {
         val track = response.nowPlaying
         val trackKey = trackKeyOf(track)
         val audibleAtMs = track?.audibleAtMs(leadMs)
+        val switchAtMs = (audibleAtMs ?: 0L) + crossfadeHold.update(track)
 
         if (trackKey != lastTrackKey) {
             promotionJob?.cancel()
-            val wait = (audibleAtMs ?: 0L) - HeardClock.nowMs()
+            val wait = switchAtMs - HeardClock.nowMs()
             // Promote immediately when the audio is already out (wait <= 0), when there's no track to
             // hold, or on the very first track this service instance has seen — mirrors
             // PlayerViewModel.poll()'s identical rule, so title/cover switch at the same moment as the
@@ -381,7 +384,7 @@ class PlaybackService : MediaLibraryService() {
                 promotionJob = serviceScope.launch {
                     // Re-read the clock while waiting: a pause or a stall pushes the moment back.
                     while (true) {
-                        val left = audibleAtMs!! - HeardClock.nowMs()
+                        val left = switchAtMs - HeardClock.nowMs()
                         if (left <= 0) break
                         delay(left.coerceAtMost(500L))
                     }
