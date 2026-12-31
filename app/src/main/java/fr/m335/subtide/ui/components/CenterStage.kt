@@ -32,7 +32,6 @@ fun CenterStage(
     bpm: Double?,
     key: String?,
     moodLine: String?,
-    llmTokens: Int?,
     coverUrl: String?,
     isCoverGlitching: Boolean,
     elapsedSec: Int?,
@@ -77,10 +76,6 @@ fun CenterStage(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            llmTokens?.let {
-                Text(text = "$it", style = type.monoLabel, color = derived.inkFaint)
-                Spacer(Modifier.width(8.dp))
-            }
             HeartIcon(
                 isLiked = isLiked,
                 modifier = Modifier

@@ -56,16 +56,16 @@ class DjSpeechTest {
     @Test
     fun aSpokenLineShowsOnlyOnceHeard() {
         val turns = listOf(BoothMessage(t = "1970-01-01T00:00:10Z", role = "segment", text = "old"), spoken)
-        assertEquals("old", turns.heardTurns(leadMs = 22_000L, nowMs = 121_999L).latestDjLine())
-        assertEquals("new", turns.heardTurns(leadMs = 22_000L, nowMs = 122_000L).latestDjLine())
-        assertNull(listOf(spoken).heardTurns(leadMs = 22_000L, nowMs = 121_999L).latestDjLine())
+        assertEquals("old", turns.heardTurns(leadMs = 22_000L, nowMs = 121_999L).latestDjLine(null))
+        assertEquals("new", turns.heardTurns(leadMs = 22_000L, nowMs = 122_000L).latestDjLine(null))
+        assertNull(listOf(spoken).heardTurns(leadMs = 22_000L, nowMs = 121_999L).latestDjLine(null))
     }
 
     @Test
     fun silentReasoningAndSkewedClocksAreNotHeld() {
         val pick = BoothMessage(t = "1970-01-01T00:01:40Z", role = "dj", text = "pick")
-        assertEquals("pick", listOf(pick).heardTurns(leadMs = 22_000L, nowMs = 100_000L).latestDjLine())
-        assertEquals("new", listOf(spoken).heardTurns(leadMs = 22_000L, nowMs = 0L).latestDjLine())
+        assertEquals("pick", listOf(pick).heardTurns(leadMs = 22_000L, nowMs = 100_000L).latestDjLine(null))
+        assertEquals("new", listOf(spoken).heardTurns(leadMs = 22_000L, nowMs = 0L).latestDjLine(null))
     }
 
     @Test
@@ -76,5 +76,26 @@ class DjSpeechTest {
         val turns = listOf(track, spoken, skip)
         assertEquals(listOf(track), turns.heardTurns(leadMs = 22_000L, nowMs = 110_000L))
         assertEquals(turns, turns.heardTurns(leadMs = 22_000L, nowMs = 122_000L))
+    }
+
+    @Test
+    fun aPickShowsOnlyOnceItsTrackIsOnScreen() {
+        val messages = json.decodeFromString<SessionResponse>(
+            """{"messages":[
+                {"role":"dj","kind":"pick","text":"why A","meta":{"trackId":"a","say":null}},
+                {"role":"segment","kind":"link","text":"here is A","meta":{"airedAt":"1970-01-01T00:01:40Z"}},
+                {"role":"dj","kind":"pick","text":"why B","meta":{"trackId":"b"}}]}""",
+        ).messages!!
+        assertNull(messages.heardTurns(leadMs = 22_000L, nowMs = 110_000L).latestDjLine("z"))
+        assertEquals("why A", messages.heardTurns(leadMs = 22_000L, nowMs = 110_000L).latestDjLine("a"))
+        assertEquals("here is A", messages.heardTurns(leadMs = 22_000L, nowMs = 122_000L).latestDjLine("a"))
+        assertEquals("why B", messages.heardTurns(leadMs = 22_000L, nowMs = 300_000L).latestDjLine("b"))
+    }
+
+    @Test
+    fun repliesWithoutATrackShowAtOnceButNotThePreviousShowsLines() {
+        val reply = BoothMessage(role = "dj", kind = "request", text = "reply")
+        val carried = BoothMessage(role = "segment", text = "carried", meta = BoothMeta(carried = true))
+        assertEquals("reply", listOf(reply, carried).latestDjLine("a"))
     }
 }

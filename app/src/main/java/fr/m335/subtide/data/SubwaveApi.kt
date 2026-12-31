@@ -82,7 +82,6 @@ data class NowPlayingResponse(
     val listeners: NowPlayingListeners? = null,
     val streamOnline: Boolean? = null,
     val stream: StreamInfo? = null,
-    val llmTokens: Int? = null,
 )
 
 @Serializable
@@ -149,6 +148,8 @@ data class BoothMeta(
     val airedAt: String? = null,
     /** True on the previous show's last turns, briefly repeated after a show change. */
     val carried: Boolean? = null,
+    /** On a `dj` turn, the track it is about: for a pick, the one to play next. */
+    val trackId: String? = null,
 )
 
 @Serializable

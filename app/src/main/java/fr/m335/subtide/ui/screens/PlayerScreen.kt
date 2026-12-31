@@ -140,7 +140,7 @@ fun PlayerScreen(
     // server books the line. The clock is re-read while waiting: a pause or a stall pushes the moment back.
     var heardSpeechMs by remember(viewModel) { mutableLongStateOf(0L) }
     var heardMessages by remember(viewModel) { mutableStateOf(emptyList<BoothMessage>()) }
-    val latestDjLine = heardMessages.latestDjLine()
+    val latestDjLine = heardMessages.latestDjLine(currentTrackId = coverId)
     LaunchedEffect(viewModel, boothMessages) {
         val speechStarts = boothMessages.speechStartsMs()
         while (isActive) {
@@ -240,7 +240,6 @@ fun PlayerScreen(
                         bpm = track?.bpm,
                         key = track?.musicalKey,
                         moodLine = track?.moods?.takeIf { it.isNotEmpty() }?.joinToString(" · "),
-                        llmTokens = response?.llmTokens,
                         coverUrl = coverUrl,
                         isCoverGlitching = isTrackGlitching || isSpeechGlitching,
                         elapsedSec = elapsedSec,

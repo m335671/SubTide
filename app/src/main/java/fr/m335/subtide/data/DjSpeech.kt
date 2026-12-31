@@ -34,9 +34,16 @@ fun List<BoothMessage>.heardTurns(leadMs: Long, nowMs: Long): List<BoothMessage>
     start == null || start + leadMs - nowMs !in 1..MAX_HOLD_MS
 }
 
-/** The text of the DJ's latest line, spoken or silent reasoning. */
-fun List<BoothMessage>.latestDjLine(): String? = lastOrNull {
-    it.kind != "system" && (it.role == "segment" || it.role == "dj") && !it.text.isNullOrBlank()
+/**
+ * The text of the DJ's latest line, spoken or silent reasoning, that fits the track on screen
+ * ([currentTrackId]). The DJ explains a pick while the previous track still plays, often right after
+ * speaking: until the pick is on air it is skipped, so it neither gives the next track away nor hides
+ * the spoken line. The previous show's `carried` turns are skipped too.
+ */
+fun List<BoothMessage>.latestDjLine(currentTrackId: String?): String? = lastOrNull {
+    val isAboutAnotherTrack = it.role == "dj" && !it.meta?.trackId.isNullOrEmpty() && it.meta?.trackId != currentTrackId
+    it.kind != "system" && (it.role == "segment" || it.role == "dj") && !it.text.isNullOrBlank() &&
+        it.meta?.carried != true && !isAboutAnotherTrack
 }?.text
 
 /** Epoch ms, at the live edge, at which the turn's audio began; null when it has none. */
