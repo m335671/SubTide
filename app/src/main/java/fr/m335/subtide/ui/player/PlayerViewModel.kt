@@ -76,7 +76,8 @@ class PlayerViewModel(private val api: SubwaveApi, private val cache: NowPlaying
     // Listener buffer depth in ms, applied to every track-start timestamp. A plain field, not part of
     // uiState, so a torn/missing read on one poll degrades to the last known depth rather than
     // snapping back to live-edge — 0 (live-edge) only until the very first payload arrives.
-    private var leadMs = 0L
+    var leadMs = 0L
+        private set
     private var lastTrackKey: String? = trackKeyOf(cachedSnapshot?.nowPlaying?.nowPlaying)
 
     // Holds a track whose metadata has arrived but whose audio hasn't reached this listener yet, per
@@ -84,6 +85,12 @@ class PlayerViewModel(private val api: SubwaveApi, private val cache: NowPlaying
     // pending so the wait keeps converging on the freshest server stamp instead of drifting.
     private var promotionJob: Job? = null
     private val crossfadeHold = CrossfadeHold()
+
+    /** Cover id the screen last played its glitch for — kept here so that a rotation doesn't replay it. */
+    var glitchedCoverId: String? = null
+
+    /** Same, for the DJ line (its live-edge start, see [fr.m335.subtide.data.speechStartsMs]). */
+    var glitchedSpeechMs = 0L
 
     private fun initialUiState(): PlayerUiState {
         val cached = cachedSnapshot ?: return PlayerUiState.Loading

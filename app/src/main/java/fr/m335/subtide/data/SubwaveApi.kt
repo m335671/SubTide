@@ -137,6 +137,18 @@ data class BoothMessage(
     val role: String? = null,
     val kind: String? = null,
     val text: String? = null,
+    val meta: BoothMeta? = null,
+) {
+    /** Kept once parsed: the screen checks it several times a second. */
+    internal val airStartMs: Long? by lazy(LazyThreadSafetyMode.NONE) { parseAirStartMs() }
+}
+
+@Serializable
+data class BoothMeta(
+    /** ISO-8601 live-edge instant the words of a `segment` began (newer servers only). */
+    val airedAt: String? = null,
+    /** True on the previous show's last turns, briefly repeated after a show change. */
+    val carried: Boolean? = null,
 )
 
 @Serializable
