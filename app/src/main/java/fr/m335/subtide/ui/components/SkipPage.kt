@@ -38,6 +38,7 @@ import fr.m335.subtide.ui.theme.SubTideTheme
 @Composable
 fun SkipPage(credentials: AdminCredentials, rootUrl: String, modifier: Modifier = Modifier) {
     val viewModel: AdminViewModel = viewModel(
+        key = "admin:$rootUrl", // Or a server change would keep talking to the previous one.
         factory = viewModelFactory { initializer { AdminViewModel(credentials, rootUrl) } },
     )
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -52,7 +53,7 @@ fun SkipPage(credentials: AdminCredentials, rootUrl: String, modifier: Modifier 
     ) {
         Text(text = "SKIP", style = type.eyebrow, color = colors.muted)
         Text(
-            text = "Connected as ${uiState.savedUsername?.uppercase() ?: "ADMIN"}",
+            text = "Connected as ${uiState.connectedAs?.uppercase() ?: "ADMIN"}",
             style = type.bodyRegular,
             color = colors.muted,
         )

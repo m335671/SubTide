@@ -39,7 +39,7 @@ A new build is published automatically every time `main` changes (see [`.github/
 | **Booth** | Live feed of DJ chatter/segments from the station. |
 | **Song requests** | Submit a free-text track request and follow its pending / resolved / rejected status. |
 | **Multi-theme** | Switch between server-provided palettes (e.g. classic light, midnight dark) without restarting the app. |
-| **Admin skip** | Once connected as admin inside the app, a dedicated Skip tab lets you skip the current track with one tap; credentials are stored via Jetpack Security's `EncryptedSharedPreferences`, never in plaintext. |
+| **Admin skip** | Once connected as admin inside the app (password, or a pairing code from the station's web admin), a dedicated Skip tab lets you skip the current track with one tap; credentials are stored via Jetpack Security's `EncryptedSharedPreferences`, never in plaintext. |
 
 ## Screenshots
 

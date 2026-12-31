@@ -4,6 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import retrofit2.Response
 import retrofit2.http.Body
+import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.Path
@@ -26,10 +27,20 @@ data class NowPlayingTrack(
     val musicalKey: String? = null,
     val moods: List<String>? = null,
     val year: Int? = null,
-    /** Track length in seconds. */
-    val duration: Int? = null,
-    /** Unix seconds the track started playing — combine with [duration] for an elapsed/total display. */
+    /** Track length in seconds — fractional once the server trims silence off either end. */
+    val duration: Double? = null,
+    /** Time the track is on air when that differs from its own [duration] (newer servers only). */
+    val onAirSec: Double? = null,
+    /**
+     * Unix seconds at which the mixer picked the track up. That is ahead of its first audible note:
+     * the outgoing track's fade, and a jingle if one is played in between, still come first. Only a
+     * fallback for the two measured stamps below — see [startedAtMs].
+     */
     val timestamp: Long? = null,
+    /** Epoch ms at which the track actually entered the final mix (newer servers only). */
+    val outputTrackStartedAt: Double? = null,
+    /** Same, for the file now on air: moves mid-track when the server hands over between stems. */
+    val outputStartedAt: Double? = null,
 )
 
 @Serializable
@@ -54,6 +65,14 @@ data class StreamInfo(
     val opusEnabled: Boolean? = null,
     val flacEnabled: Boolean? = null,
     val aacEnabled: Boolean? = null,
+    /**
+     * Seconds of already-broadcast audio Icecast bursts to a client on connect — every listener sits
+     * this far behind the live edge for the whole connection (server default 22s, absent on an older
+     * deployment). Every timestamp this API publishes, [NowPlayingTrack.timestamp] included, is
+     * stamped at the live edge, so a listener-facing display must add this before treating that
+     * timestamp as "when the audio the listener hears actually started".
+     */
+    val bufferSeconds: Double? = null,
 )
 
 @Serializable
@@ -63,7 +82,6 @@ data class NowPlayingResponse(
     val listeners: NowPlayingListeners? = null,
     val streamOnline: Boolean? = null,
     val stream: StreamInfo? = null,
-    val llmTokens: Int? = null,
 )
 
 @Serializable
@@ -118,6 +136,20 @@ data class BoothMessage(
     val role: String? = null,
     val kind: String? = null,
     val text: String? = null,
+    val meta: BoothMeta? = null,
+) {
+    /** Kept once parsed: the screen checks it several times a second. */
+    internal val airStartMs: Long? by lazy(LazyThreadSafetyMode.NONE) { parseAirStartMs() }
+}
+
+@Serializable
+data class BoothMeta(
+    /** ISO-8601 live-edge instant the words of a `segment` began (newer servers only). */
+    val airedAt: String? = null,
+    /** True on the previous show's last turns, briefly repeated after a show change. */
+    val carried: Boolean? = null,
+    /** On a `dj` turn, the track it is about: for a pick, the one to play next. */
+    val trackId: String? = null,
 )
 
 @Serializable
@@ -235,9 +267,18 @@ interface SubwaveApi {
      * Admin-only, side-effect-free — used only to verify a username/password pair before saving
      * them (see [fr.m335.subtide.ui.admin.AdminViewModel.saveCredentials]); the stats payload
      * itself is out of scope v1, so the body is never parsed, just the 200-vs-401 status.
+     * Returns `Unit`, not `Response<Unit>`: only then does Retrofit throw on a 401.
      */
     @GET("stats")
-    suspend fun verifyAdminCredentials(): Response<Unit>
+    suspend fun verifyAdminCredentials()
+
+    /** No credentials needed — the code itself is the proof, see [pairErrorMessage] for the refusals. */
+    @POST("pair")
+    suspend fun pair(@Body body: PairBody): PairResponse
+
+    /** The token carried by the request revokes itself, so the device leaves the web admin's list. */
+    @DELETE("tokens/me")
+    suspend fun unpair(): Response<Unit>
 }
 
 @Serializable

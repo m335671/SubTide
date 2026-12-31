@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -29,16 +30,25 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import fr.m335.subtide.data.AdminCredentials
 import fr.m335.subtide.data.ApiClient
+import fr.m335.subtide.data.BoothMessage
+import fr.m335.subtide.data.HeardClock
 import fr.m335.subtide.data.NowPlayingCache
 import fr.m335.subtide.data.NowPlayingResponse
 import fr.m335.subtide.data.ServerPreferences
 import fr.m335.subtide.data.SessionResponse
 import fr.m335.subtide.data.StateResponse
 import fr.m335.subtide.data.ThemePreferences
+import fr.m335.subtide.data.heardTurns
+import fr.m335.subtide.data.justHeard
+import fr.m335.subtide.data.latestDjLine
+import fr.m335.subtide.data.onAirMs
+import fr.m335.subtide.data.speechStartsMs
 import fr.m335.subtide.playback.PlaybackViewModel
 import fr.m335.subtide.ui.components.AdminDrawer
 import fr.m335.subtide.ui.components.BoothPage
+import fr.m335.subtide.ui.components.COVER_GLITCH_MS
 import fr.m335.subtide.ui.components.CenterStage
+import fr.m335.subtide.ui.components.CoverFullScreen
 import fr.m335.subtide.ui.components.DjThinkingTicker
 import fr.m335.subtide.ui.components.RequestPage
 import fr.m335.subtide.ui.components.SettingsMenuDrawer
@@ -111,11 +121,48 @@ fun PlayerScreen(
     val isLiked = likeStatus?.liked == true
     val likeCount = likeStatus?.count ?: 0
     val boothMessages = session?.messages ?: emptyList()
-    val latestDjLine = boothMessages
-        .asReversed()
-        .firstOrNull { it.kind != "system" && (it.role == "segment" || it.role == "dj") }
-        ?.text
-    val track = response?.nowPlaying
+    val track = (uiState as? PlayerUiState.Ready)?.displayedTrack
+    val coverId = track?.subsonicId
+    val coverUrl = coverId?.let { ApiClient.coverUrl(baseUrl, it) }
+    // Keyed on the displayed track, so the glitch lands when the audio switches rather than when the
+    // server announces it. Held here and not in the pager's page, which is disposed when swiped away
+    // and would replay it on every return to LIVE.
+    var isTrackGlitching by remember { mutableStateOf(false) }
+    LaunchedEffect(viewModel, coverId) {
+        isTrackGlitching = false
+        if (coverId == null || coverId == viewModel.glitchedCoverId) return@LaunchedEffect
+        viewModel.glitchedCoverId = coverId
+        isTrackGlitching = true
+        delay(COVER_GLITCH_MS)
+        isTrackGlitching = false
+    }
+    // The booth feed, the DJ's line under the title and a second glitch all come when the DJ is heard, not when the
+    // server books the line. The clock is re-read while waiting: a pause or a stall pushes the moment back.
+    var heardSpeechMs by remember(viewModel) { mutableLongStateOf(0L) }
+    var heardMessages by remember(viewModel) { mutableStateOf(emptyList<BoothMessage>()) }
+    val latestDjLine = heardMessages.latestDjLine(currentTrackId = coverId)
+    LaunchedEffect(viewModel, boothMessages) {
+        val speechStarts = boothMessages.speechStartsMs()
+        while (isActive) {
+            val now = HeardClock.nowMs()
+            heardMessages = boothMessages.heardTurns(viewModel.leadMs, now)
+            val heard = speechStarts.justHeard(viewModel.leadMs, now)
+            if (heard != null && heard > viewModel.glitchedSpeechMs) {
+                viewModel.glitchedSpeechMs = heard
+                heardSpeechMs = heard
+            }
+            delay(250)
+        }
+    }
+    // Apart from the wait above, which restarts whenever the booth feed changes.
+    var isSpeechGlitching by remember { mutableStateOf(false) }
+    LaunchedEffect(viewModel, heardSpeechMs) {
+        isSpeechGlitching = heardSpeechMs != 0L
+        delay(COVER_GLITCH_MS)
+        isSpeechGlitching = false
+    }
+    var showCover by rememberSaveable { mutableStateOf(false) }
+    val trackAudibleAtMs = (uiState as? PlayerUiState.Ready)?.trackAudibleAtMs
     val isStreamOnline = response?.streamOnline ?: false
     val isStandby = state?.streamIdle == true
     val hostLabel = baseUrl.removePrefix("https://").removePrefix("http://")
@@ -124,22 +171,27 @@ fun PlayerScreen(
     // poll, but the on-screen clock ticks every second off the device's own wall clock in between —
     // ticking recomposition off nowMillis rather than off the poll keeps the display seamless
     // instead of jumping in 5s steps.
-    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var nowMillis by remember { mutableLongStateOf(HeardClock.nowMs()) }
     LaunchedEffect(Unit) {
         while (isActive) {
             delay(1000)
-            nowMillis = System.currentTimeMillis()
+            nowMillis = HeardClock.nowMs()
         }
     }
-    // The radio stops streaming when nobody is listening to save resources, so `track.timestamp`
-    // can be left over from before the stream went idle — computing elapsed off it would then show
-    // a runaway value like 85:23 against a 03:59 track. Once elapsed overshoots the track's own
-    // duration, it's not a real position anymore, so reset it to 0 (the "starting up" state).
-    val rawElapsedSec = track?.timestamp?.let { startedAt ->
-        (nowMillis / 1000 - startedAt).toInt().coerceAtLeast(0)
+    // trackAudibleAtMs already accounts for the stream's buffer delay (PlayerViewModel shifts the
+    // server's live-edge timestamp into listener-time and holds the track switch until this moment is
+    // reached), so elapsed is a plain "now minus audible-at". It can briefly sit in the future right
+    // after a track switch is committed on a slow recomposition — coerced to 0 rather than going
+    // negative, the same "starting up" floor as the runaway-reset case below.
+    val rawElapsedSec = trackAudibleAtMs?.let { audibleAt ->
+        ((nowMillis - audibleAt) / 1000).toInt().coerceAtLeast(0)
     }
+    // The radio stops streaming when nobody is listening to save resources, so the stamp above can be
+    // left over from before the stream went idle — computing elapsed off it would then show a runaway
+    // value like 85:23 against a 03:59 track. Once elapsed overshoots the track's own duration, it's
+    // not a real position anymore, so reset it to 0 (the "starting up" state).
     val elapsedSec = rawElapsedSec?.let { raw ->
-        val duration = track?.duration
+        val duration = track?.onAirMs?.let { it / 1000 }
         if (duration != null && raw > duration) 0 else raw
     }
 
@@ -170,7 +222,7 @@ fun PlayerScreen(
                     modifier = Modifier.fillMaxSize(),
                 )
                 PAGE_BOOTH -> BoothPage(
-                    messages = boothMessages,
+                    messages = heardMessages,
                     timezone = state?.timezone,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -188,14 +240,14 @@ fun PlayerScreen(
                         bpm = track?.bpm,
                         key = track?.musicalKey,
                         moodLine = track?.moods?.takeIf { it.isNotEmpty() }?.joinToString(" · "),
-                        llmTokens = response?.llmTokens,
-                        coverUrl = track?.subsonicId?.let { ApiClient.coverUrl(baseUrl, it) },
+                        coverUrl = coverUrl,
+                        isCoverGlitching = isTrackGlitching || isSpeechGlitching,
                         elapsedSec = elapsedSec,
-                        durationSec = track?.duration,
+                        durationSec = track?.onAirMs?.let { (it / 1000).toInt() },
                         isLiked = isLiked,
                         likeCount = likeCount,
                         onLikeClick = viewModel::submitLike,
-                        onCoverClick = { scope.launch { pagerState.animateScrollToPage(PAGE_TIMELINE) } },
+                        onCoverClick = { showCover = true },
                     )
                     when (val playerState = uiState) {
                         PlayerUiState.Loading -> DjThinkingTicker(text = "tuning in_", onClick = {})
@@ -237,6 +289,9 @@ fun PlayerScreen(
         )
     }
 
+    if (showCover && coverUrl != null) {
+        CoverFullScreen(coverUrl = coverUrl, onDismiss = { showCover = false })
+    }
     if (showThemes) {
         ThemesDrawer(
             themes = themeCatalog,
