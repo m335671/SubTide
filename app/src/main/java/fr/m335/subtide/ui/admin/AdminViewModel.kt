@@ -64,7 +64,11 @@ class AdminViewModel(
                     )
                 }
             } catch (e: HttpException) {
-                val message = if (e.code() == 401) "Invalid admin credentials" else "Server error (${e.code()})"
+                val message = when (e.code()) {
+                    401 -> "Invalid admin credentials"
+                    429 -> "Too many attempts — locked out, try again later"
+                    else -> "Server error (${e.code()})"
+                }
                 _uiState.update { it.copy(isVerifying = false, loginError = message) }
             } catch (e: IOException) {
                 _uiState.update { it.copy(isVerifying = false, loginError = "Connection failed") }

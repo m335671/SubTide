@@ -243,9 +243,10 @@ interface SubwaveApi {
      * Admin-only, side-effect-free — used only to verify a username/password pair before saving
      * them (see [fr.m335.subtide.ui.admin.AdminViewModel.saveCredentials]); the stats payload
      * itself is out of scope v1, so the body is never parsed, just the 200-vs-401 status.
+     * Returns `Unit`, not `Response<Unit>`: only then does Retrofit throw on a 401.
      */
     @GET("stats")
-    suspend fun verifyAdminCredentials(): Response<Unit>
+    suspend fun verifyAdminCredentials()
 }
 
 @Serializable
