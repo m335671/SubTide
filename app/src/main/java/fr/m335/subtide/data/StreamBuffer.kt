@@ -20,6 +20,15 @@ fun StreamInfo.leadMsOrNull(): Long? {
     return (seconds.coerceIn(0.0, MAX_BUFFER_SECONDS) * 1000).toLong()
 }
 
-/** Epoch ms this listener actually hears [NowPlayingTrack.timestamp] become audible, given the
- * stream's buffer [leadMs]. */
-fun NowPlayingTrack.audibleAtMs(leadMs: Long): Long? = timestamp?.let { it * 1000 + leadMs }
+/** Epoch ms the track started at the live edge: measured in the final mix when the server says so,
+ * else the earlier moment the mixer picked it up. */
+val NowPlayingTrack.startedAtMs: Long?
+    get() = (outputTrackStartedAt ?: outputStartedAt)?.takeIf { it > 0 }?.toLong() ?: timestamp?.let { it * 1000 }
+
+/** How long the track is on air, in ms — the total its progress runs to. */
+val NowPlayingTrack.onAirMs: Long?
+    get() = (onAirSec ?: duration)?.let { (it * 1000).toLong() }
+
+/** Epoch ms at which a listener sitting exactly the stream's buffer [leadMs] behind hears the track
+ * start. Compare it with [HeardClock.nowMs], not with the wall clock: this device may be further behind. */
+fun NowPlayingTrack.audibleAtMs(leadMs: Long): Long? = startedAtMs?.let { it + leadMs }

@@ -11,10 +11,14 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Metadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.metadata.icy.IcyInfo
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
@@ -30,6 +34,7 @@ import fr.m335.subtide.MainActivity
 import fr.m335.subtide.R
 import fr.m335.subtide.data.AdminCredentials
 import fr.m335.subtide.data.ApiClient
+import fr.m335.subtide.data.HeardClock
 import fr.m335.subtide.data.HistoryTrack
 import fr.m335.subtide.data.ListenerAccess
 import fr.m335.subtide.data.NowPlayingResponse
@@ -39,6 +44,7 @@ import fr.m335.subtide.data.ServerPreferences
 import fr.m335.subtide.data.SubwaveApi
 import fr.m335.subtide.data.audibleAtMs
 import fr.m335.subtide.data.leadMsOrNull
+import fr.m335.subtide.data.onAirMs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -131,12 +137,16 @@ class PlaybackService : MediaLibraryService() {
     private var lastTrackKey: String? = null
     private var promotionJob: Job? = null
     private var reconnectJob: Job? = null
+    private val streamLag = StreamLag()
 
     @OptIn(UnstableApi::class) // setMediaNotificationProvider / DefaultMediaNotificationProvider
     override fun onCreate() {
         super.onCreate()
         adminCredentials = AdminCredentials(applicationContext)
         player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(DefaultDataSource.Factory(this).setTransferListener(streamLag)),
+            )
             // Without requesting audio focus, ExoPlayer never asks the system for it — harmless
             // on a phone speaker, but a real Android Auto head unit gates whether it actually
             // opens the car's media audio channel on the app holding focus. This is why audio
@@ -157,6 +167,8 @@ class PlaybackService : MediaLibraryService() {
             // automatically on pause/stop, so it costs nothing when idle.
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        player.addListener(streamLag)
+        HeardClock.extraLagMs = { streamLag.extraMs(player) }
         // Player.play() is just setPlayWhenReady(true) — it does NOT prepare() an idle player.
         // The stream is deliberately left un-prepared until playback is actually requested (see
         // updatePlayer), so this is what turns any "play" request — the app's power button, the
@@ -166,8 +178,26 @@ class PlaybackService : MediaLibraryService() {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (playWhenReady && player.playbackState == Player.STATE_IDLE) {
                     player.prepare()
+                } else if (playWhenReady) {
+                    streamLag.rejoinIfStale(player)
                 }
                 if (!playWhenReady) reconnectJob?.cancel()
+            }
+
+            // End of a call or a voice prompt: playWhenReady stayed true throughout.
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE && player.playWhenReady) {
+                    streamLag.rejoinIfStale(player)
+                }
+            }
+
+            // The stream carries each title in-band, at the exact point of the audio where the server
+            // switched it: compared with the "promoted" line below, this shows on a device whether the
+            // displayed track follows what is being heard (`adb logcat -s SubTidePb`).
+            override fun onMetadata(metadata: Metadata) {
+                for (i in 0 until metadata.length()) {
+                    (metadata[i] as? IcyInfo)?.let { Log.d(TAG, "heard: ${it.title}") }
+                }
             }
 
             // A network drop (Wi-Fi -> mobile handover, tunnel, server restart...) moves the player
@@ -278,6 +308,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         serviceScope.cancel()
+        HeardClock.extraLagMs = { 0L }
         mediaSession.release()
         player.release()
         super.onDestroy()
@@ -338,7 +369,7 @@ class PlaybackService : MediaLibraryService() {
 
         if (trackKey != lastTrackKey) {
             promotionJob?.cancel()
-            val wait = (audibleAtMs ?: 0L) - System.currentTimeMillis()
+            val wait = (audibleAtMs ?: 0L) - HeardClock.nowMs()
             // Promote immediately when the audio is already out (wait <= 0), when there's no track to
             // hold, or on the very first track this service instance has seen — mirrors
             // PlayerViewModel.poll()'s identical rule, so title/cover switch at the same moment as the
@@ -348,7 +379,12 @@ class PlaybackService : MediaLibraryService() {
                 promoteTrack(baseUrl, response, track, audibleAtMs)
             } else {
                 promotionJob = serviceScope.launch {
-                    delay(wait)
+                    // Re-read the clock while waiting: a pause or a stall pushes the moment back.
+                    while (true) {
+                        val left = audibleAtMs!! - HeardClock.nowMs()
+                        if (left <= 0) break
+                        delay(left.coerceAtMost(500L))
+                    }
                     lastTrackKey = trackKey
                     promoteTrack(baseUrl, response, track, audibleAtMs)
                 }
@@ -382,9 +418,10 @@ class PlaybackService : MediaLibraryService() {
      * clock, whether called immediately or from [updatePlayer]'s delayed promotion.
      */
     private fun promoteTrack(baseUrl: String, response: NowPlayingResponse, track: NowPlayingTrack?, audibleAtMs: Long?) {
+        if (track?.title != displayedTrack?.title) Log.d(TAG, "promoted: ${track?.title} (lead=$leadMs ms, extra lag=${HeardClock.extraLagMs()} ms)")
         displayedTrack = track
         trackAudibleAtMs = audibleAtMs
-        trackDurationMs = track?.duration?.let { it * 1000L }
+        trackDurationMs = track?.onAirMs
         val currentItem = player.currentMediaItem ?: return
         player.replaceMediaItem(player.currentMediaItemIndex, currentItem.buildUpon().setMediaMetadata(buildMetadata(baseUrl, response)).build())
         // The Live folder's browsable listing (onGetChildren(LIVE_FOLDER_ID) -> liveItem()) is a
@@ -415,7 +452,8 @@ class PlaybackService : MediaLibraryService() {
      * ExoPlayer has no concept of, since it just streams continuous Icecast audio with no track
      * boundaries of its own (duration [C.TIME_UNSET], not seekable). Position and duration are derived
      * the same way as the app's own UI ([fr.m335.subtide.ui.player.PlayerViewModel]): the server's
-     * live-edge `track.timestamp` shifted into listener-time by the stream's advertised buffer delay.
+     * live-edge track start shifted into listener-time by the stream's advertised buffer delay, read
+     * against [HeardClock] so that pauses and stalls hold it back too.
      * Every other call — play/pause/volume/skip/... — forwards straight through to the real player.
      */
     private inner class LiveTrackProgressPlayer(player: Player) : ForwardingPlayer(player) {
@@ -481,7 +519,7 @@ class PlaybackService : MediaLibraryService() {
 
         override fun getCurrentPosition(): Long {
             val audibleAt = trackAudibleAtMs ?: return 0L
-            val elapsed = (System.currentTimeMillis() - audibleAt).coerceAtLeast(0L)
+            val elapsed = (HeardClock.nowMs() - audibleAt).coerceAtLeast(0L)
             val duration = trackDurationMs
             // Mirrors PlayerScreen's runaway-reset: a stream left idle can carry a stale timestamp far
             // behind, which would otherwise show a position past the track's own duration.

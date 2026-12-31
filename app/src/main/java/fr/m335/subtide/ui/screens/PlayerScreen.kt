@@ -29,12 +29,14 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import fr.m335.subtide.data.AdminCredentials
 import fr.m335.subtide.data.ApiClient
+import fr.m335.subtide.data.HeardClock
 import fr.m335.subtide.data.NowPlayingCache
 import fr.m335.subtide.data.NowPlayingResponse
 import fr.m335.subtide.data.ServerPreferences
 import fr.m335.subtide.data.SessionResponse
 import fr.m335.subtide.data.StateResponse
 import fr.m335.subtide.data.ThemePreferences
+import fr.m335.subtide.data.onAirMs
 import fr.m335.subtide.playback.PlaybackViewModel
 import fr.m335.subtide.ui.components.AdminDrawer
 import fr.m335.subtide.ui.components.BoothPage
@@ -125,11 +127,11 @@ fun PlayerScreen(
     // poll, but the on-screen clock ticks every second off the device's own wall clock in between —
     // ticking recomposition off nowMillis rather than off the poll keeps the display seamless
     // instead of jumping in 5s steps.
-    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var nowMillis by remember { mutableLongStateOf(HeardClock.nowMs()) }
     LaunchedEffect(Unit) {
         while (isActive) {
             delay(1000)
-            nowMillis = System.currentTimeMillis()
+            nowMillis = HeardClock.nowMs()
         }
     }
     // trackAudibleAtMs already accounts for the stream's buffer delay (PlayerViewModel shifts the
@@ -145,7 +147,7 @@ fun PlayerScreen(
     // value like 85:23 against a 03:59 track. Once elapsed overshoots the track's own duration, it's
     // not a real position anymore, so reset it to 0 (the "starting up" state).
     val elapsedSec = rawElapsedSec?.let { raw ->
-        val duration = track?.duration
+        val duration = track?.onAirMs?.let { it / 1000 }
         if (duration != null && raw > duration) 0 else raw
     }
 
@@ -197,7 +199,7 @@ fun PlayerScreen(
                         llmTokens = response?.llmTokens,
                         coverUrl = track?.subsonicId?.let { ApiClient.coverUrl(baseUrl, it) },
                         elapsedSec = elapsedSec,
-                        durationSec = track?.duration,
+                        durationSec = track?.onAirMs?.let { (it / 1000).toInt() },
                         isLiked = isLiked,
                         likeCount = likeCount,
                         onLikeClick = viewModel::submitLike,

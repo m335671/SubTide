@@ -2,6 +2,7 @@ package fr.m335.subtide.ui.player
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import fr.m335.subtide.data.HeardClock
 import fr.m335.subtide.data.LikeStatusResponse
 import fr.m335.subtide.data.NowPlayingCache
 import fr.m335.subtide.data.NowPlayingResponse
@@ -44,7 +45,7 @@ sealed interface PlayerUiState {
          */
         val displayedTrack: NowPlayingTrack? = null,
         /** Epoch ms when [displayedTrack] became audible to this listener — already includes the
-         * stream's buffer delay, so an elapsed display only needs `now - trackAudibleAtMs`. Null
+         * stream's buffer delay, so an elapsed display only needs `HeardClock.nowMs() - trackAudibleAtMs`. Null
          * before any track has been resolved. */
         val trackAudibleAtMs: Long? = null,
     ) : PlayerUiState
@@ -130,7 +131,7 @@ class PlayerViewModel(private val api: SubwaveApi, private val cache: NowPlaying
 
             if (trackKey != lastTrackKey) {
                 promotionJob?.cancel()
-                val wait = (audibleAtMs ?: 0L) - System.currentTimeMillis()
+                val wait = (audibleAtMs ?: 0L) - HeardClock.nowMs()
                 // Promote immediately when the audio is already out (wait <= 0), when there's no track
                 // to hold, or on the very first track this session has seen — a cold load has no
                 // earlier track worth keeping on screen.
@@ -146,7 +147,12 @@ class PlayerViewModel(private val api: SubwaveApi, private val cache: NowPlaying
                         displayedTrack = previous?.displayedTrack, trackAudibleAtMs = previous?.trackAudibleAtMs,
                     )
                     promotionJob = viewModelScope.launch {
-                        delay(wait)
+                        // Re-read the clock while waiting: a pause or a stall pushes the moment back.
+                        while (true) {
+                            val left = audibleAtMs!! - HeardClock.nowMs()
+                            if (left <= 0) break
+                            delay(left.coerceAtMost(500L))
+                        }
                         lastTrackKey = trackKey
                         val latest = _uiState.value as? PlayerUiState.Ready ?: return@launch
                         _uiState.value = latest.copy(displayedTrack = track, trackAudibleAtMs = audibleAtMs)

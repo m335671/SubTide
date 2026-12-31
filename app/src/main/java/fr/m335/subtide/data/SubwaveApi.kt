@@ -27,10 +27,20 @@ data class NowPlayingTrack(
     val musicalKey: String? = null,
     val moods: List<String>? = null,
     val year: Int? = null,
-    /** Track length in seconds. */
-    val duration: Int? = null,
-    /** Unix seconds the track started playing — combine with [duration] for an elapsed/total display. */
+    /** Track length in seconds — fractional once the server trims silence off either end. */
+    val duration: Double? = null,
+    /** Time the track is on air when that differs from its own [duration] (newer servers only). */
+    val onAirSec: Double? = null,
+    /**
+     * Unix seconds at which the mixer picked the track up. That is ahead of its first audible note:
+     * the outgoing track's fade, and a jingle if one is played in between, still come first. Only a
+     * fallback for the two measured stamps below — see [startedAtMs].
+     */
     val timestamp: Long? = null,
+    /** Epoch ms at which the track actually entered the final mix (newer servers only). */
+    val outputTrackStartedAt: Double? = null,
+    /** Same, for the file now on air: moves mid-track when the server hands over between stems. */
+    val outputStartedAt: Double? = null,
 )
 
 @Serializable
