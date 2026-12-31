@@ -21,6 +21,12 @@ class BasicAuthProvider(private val username: String, private val password: Stri
         request.newBuilder().header("Authorization", Credentials.basic(username, password)).build()
 }
 
+/** The device token obtained by pairing (see [SubwaveApi.pair]), in place of the admin password. */
+class TokenAuthProvider(private val token: String) : AdminAuthProvider {
+    override fun authenticate(request: Request): Request =
+        request.newBuilder().header("Authorization", "Bearer $token").build()
+}
+
 class AdminAuthInterceptor(private val provider: AdminAuthProvider) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response = chain.proceed(provider.authenticate(chain.request()))
 }

@@ -4,6 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import retrofit2.Response
 import retrofit2.http.Body
+import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.Path
@@ -247,6 +248,14 @@ interface SubwaveApi {
      */
     @GET("stats")
     suspend fun verifyAdminCredentials()
+
+    /** No credentials needed — the code itself is the proof, see [pairErrorMessage] for the refusals. */
+    @POST("pair")
+    suspend fun pair(@Body body: PairBody): PairResponse
+
+    /** The token carried by the request revokes itself, so the device leaves the web admin's list. */
+    @DELETE("tokens/me")
+    suspend fun unpair(): Response<Unit>
 }
 
 @Serializable

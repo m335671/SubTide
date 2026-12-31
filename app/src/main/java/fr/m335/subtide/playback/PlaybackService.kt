@@ -30,7 +30,6 @@ import fr.m335.subtide.MainActivity
 import fr.m335.subtide.R
 import fr.m335.subtide.data.AdminCredentials
 import fr.m335.subtide.data.ApiClient
-import fr.m335.subtide.data.BasicAuthProvider
 import fr.m335.subtide.data.HistoryTrack
 import fr.m335.subtide.data.ListenerAccess
 import fr.m335.subtide.data.NowPlayingResponse
@@ -582,11 +581,10 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun performSkip() {
         val baseUrl = currentBaseUrl ?: return
-        val username = adminCredentials.username ?: return
-        val password = adminCredentials.password ?: return
+        val authProvider = adminCredentials.authProvider(baseUrl) ?: return
         serviceScope.launch {
             try {
-                ApiClient.createAdmin(baseUrl, BasicAuthProvider(username, password)).skip()
+                ApiClient.createAdmin(baseUrl, authProvider).skip()
             } catch (e: IOException) {
                 // Best-effort — no UI to surface the failure to in the car.
             } catch (e: HttpException) {
